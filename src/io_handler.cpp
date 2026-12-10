@@ -1,23 +1,14 @@
 #include "io_handler.h"
 #include "config.h"
+#include "format_utils.h"
 #include <algorithm>
 #include <fstream>
-#include <sstream>
-#include <iomanip>
-#include <locale>
 namespace {
 using Row = std::vector<std::string>;
 using Grid = std::vector<Row>;
-std::string toStr(long long value) { return std::to_string(value); }
-std::string fmt(double value, int decimals) {
-    std::ostringstream out; out.imbue(std::locale::classic());
-    out << std::fixed << std::setprecision(decimals) << value; return out.str();
-}
-std::string probabilityLabel(double p) { return fmt(p * 100, 0) + "%"; }
-std::string avgFinalTitle() { return "Среднее на " + toStr(SIMULATION_DAYS) + "-й день"; }
-std::string reachedTitle() { return "Запусков >=" + toStr(REACH_TARGET); }
-bool hasReachDay(const FinalStats& s) { return s.runs_reached_100 > 0; }
-double percentReached(const FinalStats& s) { return s.percent_reached_100; }
+using format_utils::toStr;
+using format_utils::fmt;
+using format_utils::avgFinalTitle;
     // Число для CSV: нужное число знаков и (если задано в config.h) десятичная запятая.
     std::string csvNumber(double v) {
         std::string s = fmt(v, CSV_DECIMALS);
@@ -68,7 +59,7 @@ bool write_daily_csv(const std::string& path,
     Row header;
     header.push_back("День");
     for (std::size_t i = 0; i < n; ++i)
-        header.push_back("Вероятность " + probabilityLabel(probabilities[i]));
+        header.push_back("Вероятность " + format_utils::probabilityLabel(probabilities[i], true));
     grid.push_back(header);
 
     for (int d = 0; d < SIMULATION_DAYS; ++d) {
@@ -88,17 +79,17 @@ bool write_summary_csv(const std::string& path,
     const std::size_t n = probabilities.size();
 
     Grid grid;
-    grid.push_back({ "Вероятность", avgFinalTitle(), reachedTitle(),
+    grid.push_back({ "Вероятность", avgFinalTitle(), format_utils::reachedTitle(">="),
                     "Доля запусков ≥" + toStr(REACH_TARGET) + ", %",
                     "Средний день достижения " + toStr(REACH_TARGET),
                     "Всего запусков" });
     for (std::size_t i = 0; i < n; ++i) {
         const FinalStats& s = stats[i];
-        grid.push_back({ probabilityLabel(probabilities[i]),
+        grid.push_back({ format_utils::probabilityLabel(probabilities[i], true),
                         csvNumber(s.avg_informed_per_day[SIMULATION_DAYS - 1]),
                         toStr(s.runs_reached_100),
-                        csvNumber(percentReached(s)),
-                        hasReachDay(s) ? csvNumber(s.avg_day_reached_100) : std::string(NO_DATA),
+                        csvNumber(s.percent_reached_100),
+                        s.runs_reached_100 > 0 ? csvNumber(s.avg_day_reached_100) : std::string(NO_DATA),
                         toStr(s.runs_count) });
     }
     return writeGridCsv(path, grid);
@@ -113,7 +104,7 @@ bool write_runs_csv(const std::string& path, const std::vector<double>& probabil
     for (std::size_t i = 0; i < runs.size(); ++i) {
         for (std::size_t j = 0; j < runs[i].size(); ++j) {
             const auto& run = runs[i][j];
-            Row row{probabilityLabel(probabilities[i]), toStr(j + 1),
+            Row row{format_utils::probabilityLabel(probabilities[i], true), toStr(j + 1),
                     run.reached_100 ? toStr(run.day_reached_100) : NO_DATA};
             for (int value : run.informed_per_day) row.push_back(toStr(value));
             grid.push_back(row);
