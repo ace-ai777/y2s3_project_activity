@@ -29,8 +29,11 @@ SimulationResult run_single_simulation(double probability, TransmissionAttempt a
     int informed = INITIAL_INFORMED;
     for (int day = 0; day < SIMULATION_DAYS; ++day) {
         std::vector<int> active;
-        for (const auto& user : users)
-            if (user.is_informed && user.days_spreading_left > 0) active.push_back(user.id);
+        // Day 1 is the initial receipt day; the first senders start on day 2.
+        if (day > 0) {
+            for (const auto& user : users)
+                if (user.is_informed && user.days_spreading_left > 0) active.push_back(user.id);
+        }
         for (int sender : active) {
             for (int n = 0; n < ATTEMPTS_PER_DAY && informed < TOTAL_USERS; ++n) {
                 int recipient = -1;
@@ -51,7 +54,7 @@ SimulationResult run_single_simulation(double probability, TransmissionAttempt a
             result.reached_100 = true;
             result.day_reached_100 = day + 1;
         }
-        if (informed == TOTAL_USERS || active.empty()) {
+        if (informed == TOTAL_USERS) {
             std::fill(result.informed_per_day + day + 1,
                       result.informed_per_day + SIMULATION_DAYS, informed);
             break;

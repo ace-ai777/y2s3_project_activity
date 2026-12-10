@@ -2,6 +2,9 @@
 #include "statistics.h"
 #include "random_utils.h"
 #include "io_handler.h"
+#include "table_formatter.h"
+#include "format_utils.h"
+#include <sstream>
 #include <iostream>
 #include <stdexcept>
 #include <cmath>
@@ -17,7 +20,7 @@ int next_recipient = INITIAL_INFORMED;
 bool scripted(int day, int sender, int& recipient, double) {
     ++attempts[day][sender];
     recipient = sender == 0 ? 1 : 0;
-    if (day == 1 && sender == 0) recipient = INITIAL_INFORMED;
+    if (day == 2 && sender == 0) recipient = INITIAL_INFORMED;
     return true;
 }
 bool fill_population(int day, int sender, int& recipient, double) {
@@ -27,11 +30,30 @@ bool fill_population(int day, int sender, int& recipient, double) {
 }
 bool late_chain(int day, int sender, int& recipient, double) {
     ++attempts[day][sender];
-    const int active_sender = day == 1 ? 0 : INITIAL_INFORMED + day - 2;
+    const int active_sender = day == 2 ? 0 : INITIAL_INFORMED + day - 3;
     recipient = sender == 0 ? 1 : 0;
     if (sender == active_sender && attempts[day][sender] == 1)
-        recipient = INITIAL_INFORMED + day - 1;
+        recipient = INITIAL_INFORMED + day - 2;
     return true;
+}
+bool failed_attempt(int day, int sender, int& recipient, double) {
+    ++attempts[day][sender];
+    recipient = sender == 0 ? 1 : 0;
+    return false;
+}
+bool threshold_on_last_day(int day, int sender, int& recipient, double) {
+    ++attempts[day][sender];
+    recipient = sender == 0 ? 1 : 0;
+    const int chain_sender = day == 2 ? 0 : INITIAL_INFORMED + day - 3;
+    if (next_recipient < REACH_TARGET &&
+        ((day < 27 && sender == chain_sender && attempts[day][sender] == 1) || day >= 27))
+        recipient = next_recipient++;
+    return true;
+}
+std::string read_file(const char* path) {
+    std::ifstream input(path, std::ios::binary);
+    require(input.good(), "Cannot read test CSV");
+    return std::string(std::istreambuf_iterator<char>(input), {});
 }
 void check_run(const SimulationResult& r) {
     int previous = INITIAL_INFORMED, first = -1;
@@ -40,6 +62,7 @@ void check_run(const SimulationResult& r) {
         if (first < 0 && r.informed_per_day[d] >= REACH_TARGET) first = d + 1;
         previous = r.informed_per_day[d];
     }
+    require(r.informed_per_day[0] == INITIAL_INFORMED, "Day 1 must not spread");
     require(r.reached_100 == (first > 0) && r.day_reached_100 == first, "Incorrect threshold day");
 }
 void test(int id) {
@@ -52,17 +75,20 @@ void test(int id) {
         auto r = run_single_simulation(1, scripted);
         for (int d = 1; d <= SIMULATION_DAYS; ++d)
             for (int u = 0; u < TOTAL_USERS; ++u) {
-                const bool active = (u < INITIAL_INFORMED && d <= 3) || (u == INITIAL_INFORMED && d >= 2 && d <= 4);
+                const bool active = (u < INITIAL_INFORMED && d >= 2 && d <= 4) || (u == INITIAL_INFORMED && d >= 3 && d <= 5);
                 require(attempts[d][u] == (active ? ATTEMPTS_PER_DAY : 0), "Sender timing/attempt count");
             }
-        for (int n : r.informed_per_day) require(n == INITIAL_INFORMED + 1, "Same-day count or duplicate recipient");
+        require(r.informed_per_day[0] == INITIAL_INFORMED, "Initial receipt day");
+        for (int d = 1; d < SIMULATION_DAYS; ++d)
+            require(r.informed_per_day[d] == INITIAL_INFORMED + 1, "Same-day count or duplicate recipient");
         check_run(r);
     } else if (id == 3) {
         auto r = run_single_simulation(1, fill_population);
         check_run(r);
-        require(r.informed_per_day[0] == 15 && r.informed_per_day[1] == 45 && r.informed_per_day[2] == 135, "Daily cascade");
-        require(r.day_reached_100 == 3, "First threshold day");
-        for (int d = 3; d < SIMULATION_DAYS; ++d) require(r.informed_per_day[d] == TOTAL_USERS, "Completion tail");
+        require(r.informed_per_day[0] == 5 && r.informed_per_day[1] == 15 &&
+                r.informed_per_day[2] == 45 && r.informed_per_day[3] == 135, "Daily cascade");
+        require(r.day_reached_100 == 4, "First threshold day");
+        for (int d = 4; d < SIMULATION_DAYS; ++d) require(r.informed_per_day[d] == TOTAL_USERS, "Completion tail");
         int count = 0;
         for (const auto& day : attempts) for (int n : day) count += n;
         require(count == TOTAL_USERS - INITIAL_INFORMED, "Did not stop on full population");
@@ -85,6 +111,8 @@ void test(int id) {
             b.informed_per_day[d] = d < 3 ? 5 : 150;
             c.informed_per_day[d] = 5;
         }
+        a.reached_100 = true; a.day_reached_100 = 2;
+        b.reached_100 = true; b.day_reached_100 = 4;
         const auto s = calculate_statistics({a,b,c});
         require(s.runs_count == 3 && s.runs_reached_100 == 2, "Success count");
         require(std::abs(s.percent_reached_100 - 200.0/3) < 1e-10 && s.avg_day_reached_100 == 3, "Threshold statistics");
@@ -130,9 +158,61 @@ void test(int id) {
         auto r = run_single_simulation(1, late_chain);
         check_run(r);
         for (int d = 0; d < SIMULATION_DAYS; ++d)
-            require(r.informed_per_day[d] == INITIAL_INFORMED + d + 1, "Last-day update lost");
-        require(attempts[SIMULATION_DAYS][INITIAL_INFORMED + SIMULATION_DAYS - 1] == 0,
+            require(r.informed_per_day[d] == INITIAL_INFORMED + d, "Last-day update lost");
+        require(attempts[SIMULATION_DAYS][INITIAL_INFORMED + SIMULATION_DAYS - 2] == 0,
                 "Last-day recipient sent immediately");
+    } else if (id == 11) {
+        auto r = run_single_simulation(0, failed_attempt);
+        check_run(r);
+        for (int d = 1; d <= SIMULATION_DAYS; ++d)
+            for (int u = 0; u < TOTAL_USERS; ++u)
+                require(attempts[d][u] == (u < INITIAL_INFORMED && d >= 2 && d <= 4 ? 2 : 0),
+                        "Failed attempts must count toward daily limit");
+        for (int n : r.informed_per_day) require(n == INITIAL_INFORMED, "Failed attempt informed recipient");
+    } else if (id == 12) {
+        auto r = run_single_simulation(1, threshold_on_last_day);
+        check_run(r);
+        require(r.informed_per_day[28] == 98 && r.informed_per_day[29] == 100 &&
+                r.reached_100 && r.day_reached_100 == 30, "Last-day threshold");
+        const auto stats = calculate_statistics({r});
+        require(stats.runs_reached_100 == 1 && stats.avg_day_reached_100 == 30 &&
+                stats.percent_reached_100 == 100, "Last-day statistics");
+        SimulationResult failed{};
+        for (int& value : failed.informed_per_day) value = INITIAL_INFORMED;
+        const auto mixed = calculate_statistics({r,failed});
+        require(mixed.runs_reached_100 == 1 && mixed.avg_day_reached_100 == 30 &&
+                mixed.percent_reached_100 == 50 && mixed.avg_informed_per_day[29] == 52.5,
+                "Mixed last-day statistics");
+    } else if (id == 13) {
+        require(format_utils::fmt(1.25, 2) == "1.25", "Decimal format");
+        require(format_utils::probabilityLabel(.125) == "12.5%" &&
+                format_utils::probabilityLabel(.125, true) == "12%", "Distinct percent formats");
+        SimulationResult run{};
+        for (int& value : run.informed_per_day) value = 5;
+        FinalStats stats = calculate_statistics({run});
+        require(write_daily_csv("format_daily.csv", {.1,.3,.5}, {stats,stats,stats}), "Daily write");
+        require(write_summary_csv("format_summary.csv", {.1}, {stats}), "Summary write");
+        std::string expected = "\xEF\xBB\xBFДень;Вероятность 10%;Вероятность 30%;Вероятность 50%\r\n";
+        for (int day = 1; day <= 30; ++day) expected += std::to_string(day) + ";5,00;5,00;5,00\r\n";
+        require(read_file("format_daily.csv") == expected, "Daily CSV format changed");
+        require(read_file("format_summary.csv") == std::string("\xEF\xBB\xBF") +
+                "Вероятность;Среднее на 30-й день;Запусков >=100;Доля запусков ≥100, %;Средний день достижения 100;Всего запусков\r\n"
+                "10%;5,00;0;0,00;не достигнуто;1\r\n", "Summary CSV format changed");
+    } else if (id == 14) {
+        SimulationResult run{};
+        for (int& value : run.informed_per_day) value = 5;
+        const auto stats = calculate_statistics({run});
+        std::ostringstream capture;
+        auto* previous = std::cout.rdbuf(capture.rdbuf());
+        print_pretty_table(.1, stats);
+        std::cout.rdbuf(previous);
+        const std::string output = capture.str();
+        require(output.find("Вероятность: 10%") != std::string::npos &&
+                output.find("Дни 1–10:") != std::string::npos &&
+                output.find("Дни 11–20:") != std::string::npos &&
+                output.find("Дни 21–30:") != std::string::npos &&
+                output.find("не достигнуто") != std::string::npos &&
+                output.find("Запусков на вероятность: 1") != std::string::npos, "Console structure changed");
     } else throw std::runtime_error("Unknown test");
 }
 }
