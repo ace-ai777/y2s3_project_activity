@@ -1,8 +1,199 @@
 #include "table_formatter.h"
+#include "format_utils.h"
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdlib>
 #include <iostream>
-#include <iomanip>
+#include <ostream>
+
+#include "config.h"
+
+#ifdef _WIN32
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  include <windows.h>
+#endif
+
+namespace {
+
+    typedef std::vector<std::string> Row;
+    typedef std::vector<Row>         Grid;   // таблица: grid[0] — заголовок, дальше строки данных
+
+    enum class Align { Left, Right, Center };
+
+    const std::size_t kNone = static_cast<std::size_t>(-1);
+    const std::string kEmpty;
+
+    using format_utils::toStr;
+    using format_utils::fmt;
+    using format_utils::probabilityLabel;
+    using format_utils::avgFinalTitle;
+    using format_utils::reachedTitle;
+
+    std::string avgDayTitle() { return "Средний день ≥" + toStr(REACH_TARGET); }
+
+    bool   hasReachDay(const FinalStats& s) { return s.runs_reached_100 > 0 && s.avg_day_reached_100 >= 0.0; }
+
+    // ============================================================================
+    // Ширина текста в UTF-8
+    // ============================================================================
+    // std::setw считает БАЙТЫ, а русская буква в UTF-8 занимает 2 байта — столбцы «поехали бы».
+    // Поэтому ширину считаем сами: символов = байты минус «продолжающие» (10xxxxxx).
+    std::size_t textWidth(const std::string& s) {
+        std::size_t n = 0;
+        for (std::size_t i = 0; i < s.size(); ++i)
+            if ((static_cast<unsigned char>(s[i]) & 0xC0) != 0x80) ++n;
+        return n;
+    }
+
+    std::string pad(const std::string& s, std::size_t width, Align align) {
+        const std::size_t w = textWidth(s);
+        if (w >= width) return s;
+        const std::size_t gap = width - w;
+        switch (align) {
+        case Align::Left:  return s + std::string(gap, ' ');
+        case Align::Right: return std::string(gap, ' ') + s;
+        case Align::Center: {
+            const std::size_t left = gap / 2;
+            return std::string(left, ' ') + s + std::string(gap - left, ' ');
+        }
+        }
+        return s;
+    }
+
+    // ============================================================================
+    // Рамки
+    // ============================================================================
+    struct Border {
+        const char* h, * v;          // горизонталь, вертикаль
+        const char* tl, * tm, * tr;   // верхняя линия: левый угол, тройник, правый угол
+        const char* ml, * mm, * mr;   // линия под заголовком
+        const char* bl, * bm, * br;   // нижняя линия
+    };
+
+    const Border kAscii = { "-", "|", "+", "+", "+", "+", "+", "+", "+", "+", "+" };
+    const Border kUnicode = { "─", "│", "┌", "┬", "┐", "├", "┼", "┤", "└", "┴", "┘" };
+
+    const Border& border() { return UNICODE_BORDERS ? kUnicode : kAscii; }
+
+    std::string hLine(const std::vector<std::size_t>& widths,
+        const char* left, const char* mid, const char* right) {
+        std::string s = left;
+        for (std::size_t i = 0; i < widths.size(); ++i) {
+            for (std::size_t k = 0; k < widths[i] + 2; ++k) s += border().h;   // +2 — пробелы вокруг текста
+            s += (i + 1 < widths.size()) ? mid : right;
+        }
+        return s;
+    }
+
+    // Рисует таблицу с рамками. grid[0] — заголовок (центрируется), aligns — выравнивание данных.
+    // Столбцы, начиная с uniformFrom, делаются одной ширины («День 1» и «День 10» не рвут сетку).
+    void printGrid(std::ostream& out, const Grid& grid, const std::vector<Align>& aligns,
+        std::size_t uniformFrom = kNone) {
+        if (grid.empty()) return;
+        const std::size_t cols = grid[0].size();
+
+        std::vector<std::size_t> widths(cols, 0);
+        for (std::size_t r = 0; r < grid.size(); ++r)
+            for (std::size_t c = 0; c < cols && c < grid[r].size(); ++c)
+                widths[c] = std::max(widths[c], textWidth(grid[r][c]));
+
+        if (uniformFrom < cols) {
+            std::size_t widest = 0;
+            for (std::size_t c = uniformFrom; c < cols; ++c) widest = std::max(widest, widths[c]);
+            for (std::size_t c = uniformFrom; c < cols; ++c) widths[c] = widest;
+        }
+
+        const Border& b = border();
+        out << hLine(widths, b.tl, b.tm, b.tr) << '\n';
+        for (std::size_t r = 0; r < grid.size(); ++r) {
+            out << b.v;
+            for (std::size_t c = 0; c < cols; ++c) {
+                const std::string& cell = (c < grid[r].size()) ? grid[r][c] : kEmpty;
+                const Align a = (r == 0) ? Align::Center
+                    : (c < aligns.size() ? aligns[c] : Align::Left);
+                out << ' ' << pad(cell, widths[c], a) << ' ' << b.v;
+            }
+            out << '\n';
+            if (r == 0) out << hLine(widths, b.ml, b.mm, b.mr) << '\n';
+        }
+        out << hLine(widths, b.bl, b.bm, b.br) << '\n';
+    }
+
+#ifdef _WIN32
+    UINT g_oldOutputCp = 0;
+    void restoreConsole() {
+        if (g_oldOutputCp != 0) SetConsoleOutputCP(g_oldOutputCp);
+    }
+#endif
+
+}  // namespace
+
+// ============================================================================
+// Публичные функции
+// ============================================================================
+
+void setup_console() {
+#ifdef _WIN32
+    g_oldOutputCp = GetConsoleOutputCP();
+    SetConsoleOutputCP(CP_UTF8);        // кириллица и рамки без «кракозябр»
+    std::atexit(restoreConsole);        // при выходе возвращаем прежнюю кодовую страницу
+#endif
+}
 
 void print_pretty_table(double probability, const FinalStats& stats) {
-    // TODO (Катя): Используй std::setw для создания красивой рамки.
-    // Выведи заголовок "Вероятность: XX%" и таблицу со средними значениями.
+    std::ostream& out = std::cout;
+    const std::string label = probabilityLabel(probability);
+
+    out << "\nВероятность: " << label << '\n';   // заголовок вида «Вероятность: 10%»
+    out << "\nСреднее число осведомлённых пользователей по дням (среднее по "
+        << stats.runs_count << " запускам)\n";
+
+    // --- по дням, блоками ---
+    const std::size_t days = static_cast<std::size_t>(SIMULATION_DAYS);
+    const std::size_t perBlock = static_cast<std::size_t>(DAYS_PER_BLOCK);
+    for (std::size_t from = 0; from < days; from += perBlock) {
+        const std::size_t to = std::min(days, from + perBlock);   // дни [from, to)
+
+        Row header, row;
+        header.push_back("Вероятность");
+        row.push_back(label);
+        for (std::size_t d = from; d < to; ++d) {
+            header.push_back("День " + toStr(static_cast<long long>(d) + 1));
+            row.push_back(fmt(stats.avg_informed_per_day[d], CONSOLE_DECIMALS));
+        }
+        Grid grid;
+        grid.push_back(header);
+        grid.push_back(row);
+
+        std::vector<Align> aligns(header.size(), Align::Right);
+        aligns[0] = Align::Left;
+
+        out << "\nДни " << (from + 1) << "–" << to << ":\n";
+        printGrid(out, grid, aligns, 1);
+    }
+
+    // --- итоги ---
+    Grid summary;
+    summary.push_back({ "Вероятность", avgFinalTitle(), reachedTitle(), "Доля запусков, %", avgDayTitle() });
+    summary.push_back({ label,
+                       fmt(stats.avg_informed_per_day[SIMULATION_DAYS - 1], CONSOLE_DECIMALS),
+                       toStr(stats.runs_reached_100),
+                       fmt(stats.percent_reached_100, 1),
+                       hasReachDay(stats) ? fmt(stats.avg_day_reached_100, CONSOLE_DECIMALS)
+                                          : std::string(NO_DATA) });
+
+    std::vector<Align> aligns(5, Align::Right);
+    aligns[0] = Align::Left;
+
+    out << "\nИтоги\n";
+    printGrid(out, summary, aligns);
+    out << "Запусков на вероятность: " << stats.runs_count << ". «" << reachedTitle()
+        << "» — сколько запусков дошли хотя бы до " << REACH_TARGET << " человек; «"
+        << avgDayTitle() << "» усредняется только по ним.\n";
 }
