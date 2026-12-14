@@ -35,8 +35,8 @@ constexpr const char* CSV_CONTROL_FILE = "results_control.csv";  // контро
 // Английская локаль Excel: CSV_DELIMITER = ',' и CSV_DECIMAL_COMMA = false.
 constexpr char CSV_DELIMITER = ';';
 constexpr bool CSV_DECIMAL_COMMA = true;
-constexpr bool CSV_WRITE_BOM = true;   // метка UTF-8 в начале файла, чтобы Excel не ломал кириллицу
-constexpr int  CSV_DECIMALS = 2;      // знаков после запятой в CSV
+constexpr bool CSV_WRITE_BOM = true;
+constexpr int CSV_DECIMALS = 2;
 
 // ===== 6. Проверка констант при компиляции ==================================
 static_assert(TOTAL_USERS >= 2, "TOTAL_USERS must be at least 2");
