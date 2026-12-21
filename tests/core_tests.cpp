@@ -16,39 +16,111 @@
 namespace {
 void require(bool value, const char* message) { if (!value) throw std::runtime_error(message); }
 int attempts[SIMULATION_DAYS + 1][TOTAL_USERS]{};
-int next_recipient = INITIAL_INFORMED;
+bool known_users[TOTAL_USERS]{};
+int known_count = 0;
+int day2_senders = 0;
+int chain_sender = -1;
+int next_chain_sender = -1;
+int last_day_seen = 0;
+int special_user = -1;
+
+int take_unknown_user() {
+    for (int u = 0; u < TOTAL_USERS; ++u) {
+        if (!known_users[u]) {
+            known_users[u] = true;
+            ++known_count;
+            return u;
+        }
+    }
+    throw std::runtime_error("No unknown users left");
+}
+
+int any_other_user(int sender) { return sender == 0 ? 1 : 0; }
+
 bool scripted(int day, int sender, int& recipient, double) {
+    if (day == 2 && attempts[day][sender] == 0) {
+        known_users[sender] = true;
+        ++day2_senders;
+    }
     ++attempts[day][sender];
-    recipient = sender == 0 ? 1 : 0;
-    if (day == 2 && sender == 0) recipient = INITIAL_INFORMED;
-    return true;
+    recipient = any_other_user(sender);
+    if (day == 2 && day2_senders == INITIAL_INFORMED && attempts[day][sender] == ATTEMPTS_PER_DAY) {
+        special_user = take_unknown_user();
+        recipient = special_user;
+        return true;
+    }
+    return false;
 }
 bool fill_population(int day, int sender, int& recipient, double) {
+    if (day == 2 && attempts[day][sender] == 0) {
+        known_users[sender] = true;
+        ++known_count;
+    }
     ++attempts[day][sender];
-    recipient = next_recipient++;
+    recipient = take_unknown_user();
     return true;
 }
 bool late_chain(int day, int sender, int& recipient, double) {
+    if (day != last_day_seen) {
+        if (next_chain_sender >= 0) chain_sender = next_chain_sender;
+        next_chain_sender = -1;
+        last_day_seen = day;
+    }
+    if (day == 2 && attempts[day][sender] == 0) {
+        known_users[sender] = true;
+        ++day2_senders;
+    }
     ++attempts[day][sender];
-    const int active_sender = day == 2 ? 0 : INITIAL_INFORMED + day - 3;
-    recipient = sender == 0 ? 1 : 0;
-    if (sender == active_sender && attempts[day][sender] == 1)
-        recipient = INITIAL_INFORMED + day - 2;
-    return true;
+    recipient = any_other_user(sender);
+    if (day == 2 && day2_senders == INITIAL_INFORMED && attempts[day][sender] == ATTEMPTS_PER_DAY) {
+        next_chain_sender = take_unknown_user();
+        recipient = next_chain_sender;
+        return true;
+    }
+    if (day > 2 && sender == chain_sender && attempts[day][sender] == 1) {
+        next_chain_sender = take_unknown_user();
+        recipient = next_chain_sender;
+        return true;
+    }
+    return false;
 }
 bool failed_attempt(int day, int sender, int& recipient, double) {
+    if (day == 2 && attempts[day][sender] == 0) {
+        known_users[sender] = true;
+        ++day2_senders;
+    }
     ++attempts[day][sender];
-    recipient = sender == 0 ? 1 : 0;
+    recipient = any_other_user(sender);
     return false;
 }
 bool threshold_on_last_day(int day, int sender, int& recipient, double) {
+    if (day != last_day_seen) {
+        if (next_chain_sender >= 0) chain_sender = next_chain_sender;
+        next_chain_sender = -1;
+        last_day_seen = day;
+    }
+    if (day == 2 && attempts[day][sender] == 0) {
+        known_users[sender] = true;
+        ++known_count;
+        ++day2_senders;
+    }
     ++attempts[day][sender];
-    recipient = sender == 0 ? 1 : 0;
-    const int chain_sender = day == 2 ? 0 : INITIAL_INFORMED + day - 3;
-    if (next_recipient < REACH_TARGET &&
-        ((day < 27 && sender == chain_sender && attempts[day][sender] == 1) || day >= 27))
-        recipient = next_recipient++;
-    return true;
+    recipient = any_other_user(sender);
+    if (day == 2 && day2_senders == INITIAL_INFORMED && attempts[day][sender] == ATTEMPTS_PER_DAY) {
+        next_chain_sender = take_unknown_user();
+        recipient = next_chain_sender;
+        return true;
+    }
+    if (day > 2 && day < 27 && sender == chain_sender && attempts[day][sender] == 1) {
+        next_chain_sender = take_unknown_user();
+        recipient = next_chain_sender;
+        return true;
+    }
+    if (day >= 27 && known_count < REACH_TARGET) {
+        recipient = take_unknown_user();
+        return true;
+    }
+    return false;
 }
 std::string read_file(const char* path) {
     std::ifstream input(path, std::ios::binary);
@@ -73,9 +145,11 @@ void test(int id) {
         check_run(r);
     } else if (id == 2) {
         auto r = run_single_simulation(1, scripted);
+        require(day2_senders == INITIAL_INFORMED && special_user >= 0, "Initial senders missing");
         for (int d = 1; d <= SIMULATION_DAYS; ++d)
             for (int u = 0; u < TOTAL_USERS; ++u) {
-                const bool active = (u < INITIAL_INFORMED && d >= 2 && d <= 4) || (u == INITIAL_INFORMED && d >= 3 && d <= 5);
+                const bool active = (known_users[u] && u != special_user && d >= 2 && d <= 4) ||
+                                    (u == special_user && d >= 3 && d <= 5);
                 require(attempts[d][u] == (active ? ATTEMPTS_PER_DAY : 0), "Sender timing/attempt count");
             }
         require(r.informed_per_day[0] == INITIAL_INFORMED, "Initial receipt day");
@@ -131,6 +205,11 @@ void test(int id) {
             different = different || a.informed_per_day[i] != b.informed_per_day[i];
         }
         require(different, "Runs reseeded");
+        init_random(12345);
+        run_single_simulation(0, failed_attempt);
+        bool non_sequential = false;
+        for (int u = 0; u < INITIAL_INFORMED; ++u) non_sequential = non_sequential || !known_users[u];
+        require(day2_senders == INITIAL_INFORMED && non_sequential, "Initial users must be random");
     } else if (id == 7) {
         for (double p : {0.0,0.1,0.3,0.5,1.0})
             for (int n = 0; n < 100; ++n) check_run(run_single_simulation(p));
@@ -159,14 +238,15 @@ void test(int id) {
         check_run(r);
         for (int d = 0; d < SIMULATION_DAYS; ++d)
             require(r.informed_per_day[d] == INITIAL_INFORMED + d, "Last-day update lost");
-        require(attempts[SIMULATION_DAYS][INITIAL_INFORMED + SIMULATION_DAYS - 2] == 0,
+        require(next_chain_sender >= 0 && attempts[SIMULATION_DAYS][next_chain_sender] == 0,
                 "Last-day recipient sent immediately");
     } else if (id == 11) {
         auto r = run_single_simulation(0, failed_attempt);
         check_run(r);
+        require(day2_senders == INITIAL_INFORMED, "Initial senders missing");
         for (int d = 1; d <= SIMULATION_DAYS; ++d)
             for (int u = 0; u < TOTAL_USERS; ++u)
-                require(attempts[d][u] == (u < INITIAL_INFORMED && d >= 2 && d <= 4 ? 2 : 0),
+                require(attempts[d][u] == (known_users[u] && d >= 2 && d <= 4 ? 2 : 0),
                         "Failed attempts must count toward daily limit");
         for (int n : r.informed_per_day) require(n == INITIAL_INFORMED, "Failed attempt informed recipient");
     } else if (id == 12) {
@@ -196,7 +276,7 @@ void test(int id) {
         for (int day = 1; day <= 30; ++day) expected += std::to_string(day) + ";5,00;5,00;5,00\r\n";
         require(read_file("format_daily.csv") == expected, "Daily CSV format changed");
         require(read_file("format_summary.csv") == std::string("\xEF\xBB\xBF") +
-                "Вероятность;Среднее на 30-й день;Запусков >=100;Доля запусков ≥100, %;Средний день достижения 100;Всего запусков\r\n"
+                "Вероятность;Среднее на 30-й день;Запусков ≥100;Доля запусков ≥100, %;Средний день достижения 100;Всего запусков\r\n"
                 "10%;5,00;0;0,00;не достигнуто;1\r\n", "Summary CSV format changed");
     } else if (id == 14) {
         SimulationResult run{};

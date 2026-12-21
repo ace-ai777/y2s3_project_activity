@@ -19,12 +19,17 @@ SimulationResult run_single_simulation(double probability, TransmissionAttempt a
         throw std::invalid_argument("Invalid simulation parameters");
     SimulationResult result{};
     std::vector<User> users(TOTAL_USERS);
+    std::vector<int> indices(TOTAL_USERS);
     for (int i = 0; i < TOTAL_USERS; ++i) {
         users[i].id = i;
-        if (i < INITIAL_INFORMED) {
-            users[i].is_informed = true;
-            users[i].days_spreading_left = SPREAD_DAYS;
-        }
+        indices[i] = i;
+    }
+    for (int i = 0; i < INITIAL_INFORMED; ++i) {
+        const int j = i + get_random_int(TOTAL_USERS - 1 - i);
+        std::swap(indices[i], indices[j]);
+        const int chosen = indices[i];
+        users[chosen].is_informed = true;
+        users[chosen].days_spreading_left = SPREAD_DAYS;
     }
     int informed = INITIAL_INFORMED;
     for (int day = 0; day < SIMULATION_DAYS; ++day) {
