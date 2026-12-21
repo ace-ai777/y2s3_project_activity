@@ -79,7 +79,7 @@ bool write_summary_csv(const std::string& path,
     const std::size_t n = probabilities.size();
 
     Grid grid;
-    grid.push_back({ "Вероятность", avgFinalTitle(), format_utils::reachedTitle(">="),
+    grid.push_back({ "Вероятность", avgFinalTitle(), format_utils::reachedTitle(),
                     "Доля запусков ≥" + toStr(REACH_TARGET) + ", %",
                     "Средний день достижения " + toStr(REACH_TARGET),
                     "Всего запусков" });
