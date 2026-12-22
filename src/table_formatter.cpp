@@ -9,14 +9,11 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdlib>
-#include <fstream>
-#include <iomanip>
 #include <iostream>
-#include <locale>
 #include <ostream>
-#include <sstream>
 
 #include "config.h"
+#include "format_utils.h"
 
 #ifdef _WIN32
 #  ifndef NOMINMAX
@@ -38,44 +35,15 @@ namespace {
     const std::size_t kNone = static_cast<std::size_t>(-1);
     const std::string kEmpty;
 
-    // В FinalStats массив на 30 дней; SIMULATION_DAYS не должен его превышать.
-    const int kStatsDays = static_cast<int>(sizeof(FinalStats::avg_informed_per_day) /
-        sizeof(FinalStats::avg_informed_per_day[0]));
-    static_assert(SIMULATION_DAYS <= 30, "FinalStats::avg_informed_per_day holds only 30 days");
+    using format_utils::toStr;
+    using format_utils::fmt;
+    using format_utils::probabilityLabel;
+    using format_utils::avgFinalTitle;
+    using format_utils::reachedTitle;
 
-    // ============================================================================
-    // Форматирование чисел и подписей
-    // ============================================================================
-
-    std::string toStr(long long v) {
-        std::ostringstream ss;
-        ss.imbue(std::locale::classic());
-        ss << v;
-        return ss.str();
-    }
-
-    std::string fmt(double v, int decimals) {
-        std::ostringstream ss;
-        ss.imbue(std::locale::classic());
-        ss << std::fixed << std::setprecision(decimals) << v;
-        return ss.str();
-    }
-
-    // 0.1 -> "10%", 0.125 -> "12.5%"
-    std::string probabilityLabel(double p) {
-        std::ostringstream ss;
-        ss.imbue(std::locale::classic());
-        ss << std::setprecision(4) << p * 100.0 << '%';
-        return ss.str();
-    }
-
-    // Заголовки итоговой таблицы строятся из констант, чтобы при смене config.h подписи не врали.
-    std::string avgFinalTitle() { return "Среднее на " + toStr(SIMULATION_DAYS) + "-й день"; }
-    std::string reachedTitle() { return "Запусков ≥" + toStr(REACH_TARGET); }
     std::string avgDayTitle() { return "Средний день ≥" + toStr(REACH_TARGET); }
 
-    double percentReached(const FinalStats& s) { return s.percent_reached_100; }
-    bool   hasReachDay(const FinalStats& s) { return s.runs_reached_100 > 0 && s.avg_day_reached_100 >= 0.0; }
+    bool hasReachDay(const FinalStats& s) { return s.runs_reached_100 > 0 && s.avg_day_reached_100 >= 0.0; }
 
     // ============================================================================
     // Ширина текста в UTF-8
@@ -222,7 +190,7 @@ void print_pretty_table(double probability, const FinalStats& stats) {
     summary.push_back({ label,
                        fmt(stats.avg_informed_per_day[SIMULATION_DAYS - 1], CONSOLE_DECIMALS),
                        toStr(stats.runs_reached_100),
-                       fmt(percentReached(stats), 1),
+                       fmt(stats.percent_reached_100, 1),
                        hasReachDay(stats) ? fmt(stats.avg_day_reached_100, CONSOLE_DECIMALS)
                                           : std::string(NO_DATA) });
 
